@@ -2,20 +2,13 @@
 
 # AI Prompts
 
-Centralized reusable prompt library consumed by `llm-runner`, `opencode-plugin-prompt-transformer`, and other tools via the `PROMPTS_DIR` environment variable or the `ai-prompts` CLI.
+Centralized reusable prompt library. `ai-prompts` is the canonical CLI for listing prompts and retrieving a document by catalog slug; Python callers can use the same catalog through `ai_prompts.list_prompts()` and `ai_prompts.get_prompt(slug)`. Template rendering and model execution are separate operations.
 
 ## Features
 
 - Catalog of reusable prompt templates organized by slug
 - CLI for listing and retrieving prompt documents with metadata
 - `uvx`-installable with no local setup required for read-only use
-
-## Setup
-
-```bash
-direnv allow
-just install
-```
 
 ## Direct Use
 
@@ -26,13 +19,17 @@ uvx --from git+https://github.com/dzackgarza/ai-prompts.git ai-prompts get inter
 
 ## Commands
 
-- `ai-prompts list` returns the prompt catalog keyed by slug.
-- `ai-prompts get <slug>` returns one prompt document and metadata.
+- `ai-prompts list` prints one slug and display name per line. With `--json`, it returns an array of prompt records, each with a `slug` field (not an object keyed by slug).
+- `ai-prompts get <slug>` prints one prompt document, including its frontmatter. With `--json`, it returns the corresponding record with `slug`, `name`, `description`, `mode`, `model`, `text`, `frontmatter`, and `body`. Literal includes are expanded; runtime template bindings remain for the rendering engine.
 
 ## Development
 
+From a checkout:
+
 ```bash
-just check
+uv sync --locked --group dev
+uv run --locked pytest
+uv build
 ```
 
 ## Workflow
@@ -41,13 +38,12 @@ just check
 
 The library supports two sourcing modes:
 
-1. **Remote (uvx)**: When installed via `uvx`, prompts are fetched from GitHub and read from the package's built-in `library/` directory.
+1. **Published package (uvx)**: The `uvx --from git+https://github.com/dzackgarza/ai-prompts.git` commands above install the package from GitHub. With no override, the CLI reads prompts bundled in the installed package.
 
-2. **Local Override**: Set `PROMPTS_DIR` to a local directory to use uncommitted prompts (bypasses the GitHub package):
+2. **Local override**: Set `PROMPTS_DIR` to the prompt root to read uncommitted prompts instead of the bundled catalog. From a checkout, the same CLI can retrieve those documents:
 
 ```bash
-export PROMPTS_DIR=prompts
-ai-prompts get interactive-agents/minimal
+PROMPTS_DIR="$PWD/prompts" uvx --from . ai-prompts get interactive-agents/minimal
 ```
 
 ### Adding a New Prompt
@@ -56,27 +52,27 @@ ai-prompts get interactive-agents/minimal
 2. Use **prompts-root-relative** paths for includes (not relative to the template's location):
    
    ```jinja
-   {% include "system/modules/hard-rules.md" %}
+   {% include "shared/modules/global/hard-rules.md" %}
    ```
    
    This ensures includes work consistently regardless of where the template is located.
-3. Place shared guidelines in `prompts/system/modules/`
+3. Place shared guidelines under `prompts/shared/modules/` (global guidelines in `prompts/shared/modules/global/`).
+4. Use the path relative to the prompt root without `.md` as the slug; a directory containing `prompt.md` uses the directory path as its slug.
 
 ### Testing Locally
 
-Use the rendering tool to verify templates compile correctly (prompts must be pushed to GitHub to be available via uvx):
+Verify catalog retrieval and literal includes through the public CLI before publishing:
 
 ```bash
-export PROMPTS_DIR=prompts
-echo '{"template": {"path": "prompts/interactive-agents/minimal.md"}, "bindings": {"data": {}}}' > /tmp/render.json
-uvx --from git+https://github.com/dzackgarza/llm-templating-engine.git llm-template-render \
-  --input /tmp/render.json --output /tmp/response.json
-cat /tmp/response.json | jq -r '.rendered.document'
+PROMPTS_DIR="$PWD/prompts" uvx --from . ai-prompts list --json
+PROMPTS_DIR="$PWD/prompts" uvx --from . ai-prompts get interactive-agents/minimal --json
 ```
+
+For a newly authored prompt, substitute its slug for `interactive-agents/minimal`. To evaluate runtime Jinja bindings, pass the retrieved document text to [llm-templating-engine](https://github.com/dzackgarza/llm-templating-engine); it is a renderer, not an alternative slug catalog.
 
 ### Publishing
 
-Push your changes to make prompts available via uvx.
+Push your changes to make prompts available via the GitHub package. Use `uvx --refresh --from git+https://github.com/dzackgarza/ai-prompts.git ai-prompts get interactive-agents/minimal` to refresh a cached installation when checking a published change.
 
 ### Compiling Agents
 
@@ -94,5 +90,15 @@ uvx --from git+https://github.com/dzackgarza/ai-prompts.git ai-prompts get inter
 
 ### Important Notes
 
-- **Includes must be in the body**, not in frontmatter fields like `system_template`. The engine only processes the body through Jinja2.
+- **Includes must be in the body**, not in frontmatter fields like `system_template`. The catalog expands literal includes in the body; evaluating runtime bindings belongs to the renderer.
 - Include paths are resolved from the prompts root (not relative to the template location).
+
+## Downstream ownership
+
+Catalog slugs belong to `ai-prompts`. Adapters should call its CLI or import its catalog API rather than construct file paths from slugs. Rendering a caller-supplied path or document is not catalog lookup.
+
+The following source revisions establish the current consumer boundary:
+
+- [prompt-transformer-manager](https://github.com/dzackgarza/prompt-transformer-manager/blob/ca279649e11851021ebe348e56a9a543eb07ad7f/src/prompt_transformer_manager/core.py#L138-L161) retrieves catalog documents with `uvx ... ai-prompts get <slug>` and delegates rendering separately. The [archived OpenCode prompt-transformer adapter](https://github.com/dzackgarza/opencode-plugin-prompt-transformer/blob/e48f01bfd3c623d61695a2b154a68b5487ae3dd0/src/index.ts#L6-L30) delegates to that manager instead of implementing lookup.
+- [llm-runner](https://github.com/dzackgarza/llm-runner/blob/6068a141936af46b5a185ab91086dca919a9b263/src/llm_runner/run_templates.py#L94-L100) passes the caller's template reference to [llm-templating-engine](https://github.com/dzackgarza/llm-templating-engine/blob/b18629cafaf5203a4929497f55f07efc81a04554/src/llm_templating_engine/core.py#L239-L260). That path/text rendering interface does not retrieve catalog slugs.
+- **Existing nonconformance:** the standalone [improved-jules-cli](https://github.com/dzackgarza/improved-jules-cli/blob/029dad00edb68d90e3cd93154dc5d3f3c85ddf2f/improved_jules_cli/config.py#L54-L99) constructs `prompts/{slug}.md` in a separate checkout and invokes the renderer directly. This is not a supported second catalog API; it bypasses the canonical slug resolver (including directory-style slugs and bundled resources). Catalog consumers should retrieve the document through `ai-prompts` instead. No policy exemption is implied.
